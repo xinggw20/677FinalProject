@@ -1,0 +1,500 @@
+---
+title: "Likelihood Analysis of Dengue Case Counts"
+subtitle: "Poisson likelihood, sufficiency, overdispersion, and profile likelihood"
+author: "Guowen Xing"
+format:
+  html:
+    toc: true
+    number-sections: true
+    theme: cosmo
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Purpose
+
+This file contains the likelihood-based data analysis for the final paper. I use a Quarto file instead of a separate R script so that statistical explanations, code, tables, and figures can be edited together.
+
+The methods are chosen from Pawitan's *In All Likelihood*, especially Chapters 2 and 3:
+
+- Chapter 2 motivates likelihood as relative support for parameter values after observing data.
+- Chapter 2 also emphasizes normalized likelihood curves, maximum likelihood estimates, curvature, and likelihood-ratio intervals.
+- Chapter 3 connects likelihood with sufficiency and minimal sufficiency.
+- Chapter 3 introduces multiparameter likelihood, profile likelihood, and AIC-style likelihood comparison.
+
+The analysis is intentionally simple. The goal is not to win a disease forecasting competition. The goal is to use weekly dengue case counts as a real example for likelihood inference.
+
+```{r setup}
+library(dplyr)
+library(ggplot2)
+library(MASS)
+library(knitr)
+
+theme_set(theme_minimal(base_size = 12))
+
+dir.create("figures", showWarnings = FALSE)
+dir.create("tables", showWarnings = FALSE)
+
+city_labels <- c(
+  sj = "San Juan",
+  iq = "Iquitos"
+)
+```
+
+# Data
+
+The DengAI training data are stored in two files. The features file contains city, year, week, date, and climate variables. The labels file contains the observed weekly case counts. For this likelihood analysis, I only need the city-week identifiers and the response variable `total_cases`.
+
+```{r load-data}
+features <- read.csv("data/dengue_features_train.csv")
+labels <- read.csv("data/dengue_labels_train.csv")
+
+dengue <- features |>
+  inner_join(labels, by = c("city", "year", "weekofyear")) |>
+  mutate(
+    city_name = recode(city, !!!city_labels),
+    week_start_date = as.Date(week_start_date)
+  ) |>
+  arrange(city, year, weekofyear)
+
+dengue |>
+  dplyr::select(city, city_name, year, weekofyear, week_start_date, total_cases) |>
+  head()
+```
+
+The response variable is a nonnegative integer count. This makes a Poisson likelihood a natural first model.
+
+```{r data-summary}
+dengue_summary <- dengue |>
+  group_by(city, city_name) |>
+  summarise(
+    n_weeks = n(),
+    first_week = min(week_start_date),
+    last_week = max(week_start_date),
+    total_reported_cases = sum(total_cases),
+    mean_cases = mean(total_cases),
+    variance_cases = var(total_cases),
+    variance_to_mean = variance_cases / mean_cases,
+    max_cases = max(total_cases),
+    .groups = "drop"
+  )
+
+write.csv(dengue_summary, "tables/dengue_summary.csv", row.names = FALSE)
+
+kable(
+  dengue_summary,
+  digits = 2,
+  caption = "Summary of weekly dengue case counts by city."
+)
+```
+
+# Poisson Likelihood
+
+For a first model, suppose that weekly counts within each city are independent and identically distributed:
+
+$$
+Y_1,\ldots,Y_n \overset{iid}{\sim} \text{Poisson}(\lambda).
+$$
+
+The likelihood is
+
+$$
+L(\lambda; y_1,\ldots,y_n)
+  = \prod_{i=1}^n \frac{e^{-\lambda}\lambda^{y_i}}{y_i!}.
+$$
+
+Ignoring terms that do not depend on \(\lambda\),
+
+$$
+L(\lambda)
+  \propto e^{-n\lambda}\lambda^{\sum_i y_i}.
+$$
+
+Therefore, the MLE is
+
+$$
+\hat{\lambda} = \bar{Y}.
+$$
+
+This is the simplest place where likelihood, MLE, and sufficiency meet.
+
+```{r poisson-functions}
+poisson_loglik <- function(lambda, y) {
+  if (lambda <= 0) {
+    return(-Inf)
+  }
+  sum(dpois(y, lambda = lambda, log = TRUE))
+}
+
+likelihood_interval <- function(loglik_fun, mle, cutoff, lower_bound = 1e-8) {
+  ll_mle <- loglik_fun(mle)
+  target <- function(theta) {
+    2 * (ll_mle - loglik_fun(theta)) - cutoff
+  }
+
+  lower <- if (target(lower_bound) <= 0) {
+    lower_bound
+  } else {
+    uniroot(target, interval = c(lower_bound, mle))$root
+  }
+
+  upper_bound <- max(mle * 2, mle + 1)
+  while (target(upper_bound) < 0) {
+    upper_bound <- upper_bound * 2
+  }
+  upper <- uniroot(target, interval = c(mle, upper_bound))$root
+
+  c(lower = lower, upper = upper)
+}
+
+lr_cutoff_95 <- qchisq(0.95, df = 1)
+relative_cutoff_95 <- exp(-0.5 * lr_cutoff_95)
+relative_cutoff_95
+```
+
+The 95% likelihood-ratio interval uses the set of parameter values satisfying
+
+$$
+2\{\ell(\hat{\lambda}) - \ell(\lambda)\} \le \chi^2_{1,0.95}.
+$$
+
+Equivalently, the normalized likelihood must be above approximately 15%, which is the cutoff emphasized in Chapter 2 for regular one-parameter likelihoods.
+
+```{r poisson-estimates}
+poisson_results <- dengue |>
+  group_by(city, city_name) |>
+  summarise(
+    n_weeks = n(),
+    total_reported_cases = sum(total_cases),
+    lambda_mle = mean(total_cases),
+    poisson_loglik = poisson_loglik(lambda_mle, total_cases),
+    .groups = "drop"
+  )
+
+poisson_intervals <- dengue |>
+  group_by(city, city_name) |>
+  group_modify(\(.x, .y) {
+    y <- .x$total_cases
+    lambda_hat <- mean(y)
+    interval <- likelihood_interval(
+      loglik_fun = function(lambda) poisson_loglik(lambda, y),
+      mle = lambda_hat,
+      cutoff = lr_cutoff_95
+    )
+    data.frame(
+      poisson_lwr = interval["lower"],
+      poisson_upr = interval["upper"]
+    )
+  }) |>
+  ungroup()
+
+poisson_results <- poisson_results |>
+  left_join(poisson_intervals, by = c("city", "city_name"))
+
+kable(
+  poisson_results,
+  digits = 3,
+  caption = "Poisson MLEs and 95% likelihood-ratio intervals."
+)
+```
+
+The following curves are normalized to have maximum 1. This follows Pawitan's recommendation that likelihood values should be interpreted relatively, not as probabilities that integrate to 1.
+
+```{r poisson-curves}
+make_poisson_curve <- function(data_city) {
+  y <- data_city$total_cases
+  lambda_hat <- mean(y)
+  lower <- max(1e-6, lambda_hat * 0.35)
+  upper <- lambda_hat * 1.8
+  grid <- seq(lower, upper, length.out = 400)
+  ll <- vapply(grid, poisson_loglik, numeric(1), y = y)
+  data.frame(
+    city = data_city$city[1],
+    city_name = data_city$city_name[1],
+    lambda = grid,
+    loglik = ll,
+    relative_likelihood = exp(ll - max(ll)),
+    lambda_mle = lambda_hat
+  )
+}
+
+poisson_curve <- dengue |>
+  group_split(city) |>
+  lapply(make_poisson_curve) |>
+  bind_rows()
+
+poisson_plot <- ggplot(poisson_curve, aes(x = lambda, y = relative_likelihood)) +
+  geom_line(linewidth = 0.9, color = "#2f6f9f") +
+  geom_hline(yintercept = relative_cutoff_95, linetype = "dashed", color = "gray40") +
+  geom_vline(aes(xintercept = lambda_mle), linetype = "dotted", color = "#b23a48") +
+  facet_wrap(~ city_name, scales = "free_x") +
+  labs(
+    x = expression(lambda),
+    y = "Relative likelihood",
+    title = "Normalized Poisson likelihood by city"
+  )
+
+poisson_plot
+
+ggsave(
+  filename = "figures/poisson_likelihood_by_city.png",
+  plot = poisson_plot,
+  width = 8,
+  height = 4.5,
+  dpi = 300
+)
+```
+
+# Sufficiency Under the Poisson Model
+
+Under the iid Poisson model, the likelihood depends on the data through
+
+$$
+\sum_i y_i.
+$$
+
+Thus the total number of reported dengue cases in a city is sufficient for \(\lambda\). This is an applied version of the sufficiency discussion in Pawitan Chapter 3. If the Poisson model were fully trusted, the individual weekly counts would not add information about the average rate beyond the total count.
+
+The important phrase is "under the model." Sufficiency is not a property of the raw data alone. It is a property of the data and the assumed probability model together.
+
+# Overdispersion Diagnostic
+
+The Poisson model requires
+
+$$
+\text{Var}(Y) = E(Y).
+$$
+
+The DengAI counts do not satisfy this approximately. A simple diagnostic is the variance-to-mean ratio. Values much larger than 1 indicate overdispersion.
+
+```{r overdispersion-plot}
+overdispersion_plot <- ggplot(dengue_summary, aes(x = city_name, y = variance_to_mean)) +
+  geom_col(fill = "#447c69", width = 0.58) +
+  geom_hline(yintercept = 1, linetype = "dashed", color = "gray35") +
+  coord_flip() +
+  labs(
+    x = NULL,
+    y = "Variance / mean",
+    title = "Overdispersion relative to the Poisson model"
+  )
+
+overdispersion_plot
+
+ggsave(
+  filename = "figures/overdispersion_summary.png",
+  plot = overdispersion_plot,
+  width = 7,
+  height = 3.8,
+  dpi = 300
+)
+```
+
+Both cities have variance-to-mean ratios far above 1. This does not make the Poisson likelihood useless, but it does mean that the simple Poisson model should be treated as a starting point rather than a final model.
+
+# Negative Binomial Likelihood
+
+A common likelihood model for overdispersed counts is the Negative Binomial model. I use R's parameterization:
+
+$$
+Y \sim \text{Negative Binomial}(\mu, \theta),
+$$
+
+where
+
+$$
+E(Y) = \mu,
+\qquad
+\text{Var}(Y) = \mu + \frac{\mu^2}{\theta}.
+$$
+
+Here \(\mu\) is the mean weekly case count and \(\theta\) is a dispersion or size parameter. Larger \(\theta\) moves the model closer to Poisson variation.
+
+```{r nb-fit}
+fit_city_models <- function(data_city) {
+  poisson_fit <- glm(total_cases ~ 1, family = poisson(), data = data_city)
+  nb_fit <- MASS::glm.nb(total_cases ~ 1, data = data_city)
+
+  data.frame(
+    city = data_city$city[1],
+    city_name = data_city$city_name[1],
+    poisson_mu = exp(coef(poisson_fit)[1]),
+    poisson_loglik = as.numeric(logLik(poisson_fit)),
+    poisson_aic = AIC(poisson_fit),
+    nb_mu = exp(coef(nb_fit)[1]),
+    nb_theta = nb_fit$theta,
+    nb_loglik = as.numeric(logLik(nb_fit)),
+    nb_aic = AIC(nb_fit),
+    lr_stat_nb_vs_poisson = 2 * (as.numeric(logLik(nb_fit)) - as.numeric(logLik(poisson_fit)))
+  )
+}
+
+model_comparison <- dengue |>
+  group_split(city) |>
+  lapply(fit_city_models) |>
+  bind_rows() |>
+  mutate(
+    delta_aic = nb_aic - poisson_aic
+  )
+
+write.csv(model_comparison, "tables/model_comparison.csv", row.names = FALSE)
+
+kable(
+  model_comparison,
+  digits = 3,
+  caption = "Poisson and Negative Binomial model comparison by city."
+)
+```
+
+The likelihood-ratio statistic is reported as descriptive evidence that the Negative Binomial model improves the maximized likelihood. I do not emphasize a formal p-value here because the Poisson model corresponds to a limiting case of the Negative Binomial model as \(\theta \to \infty\), so the usual regular chi-square reference is not the cleanest interpretation. AIC is more useful for the paper's purpose because it compares maximized likelihood while penalizing the additional dispersion parameter.
+
+# Profile Likelihood for the Mean
+
+The Negative Binomial model has two parameters. In this analysis, the mean \(\mu\) is the parameter of interest, while the dispersion parameter \(\theta\) is a nuisance parameter.
+
+Following Pawitan Chapter 3, the profile likelihood for \(\mu\) is
+
+$$
+L_p(\mu) = \max_{\theta} L(\mu, \theta).
+$$
+
+For each fixed value of \(\mu\), I maximize the likelihood over \(\theta\). The resulting profile likelihood is then a one-dimensional likelihood curve for the mean.
+
+```{r profile-functions}
+nb_loglik <- function(mu, theta, y) {
+  if (mu <= 0 || theta <= 0) {
+    return(-Inf)
+  }
+  sum(dnbinom(y, mu = mu, size = theta, log = TRUE))
+}
+
+profile_nb_mu <- function(mu, y) {
+  objective <- function(log_theta) {
+    theta <- exp(log_theta)
+    nb_loglik(mu = mu, theta = theta, y = y)
+  }
+  opt <- optimize(
+    f = objective,
+    interval = log(c(1e-4, 1e5)),
+    maximum = TRUE
+  )
+  c(loglik = opt$objective, theta_hat_at_mu = exp(opt$maximum))
+}
+
+make_nb_profile_curve <- function(data_city) {
+  y <- data_city$total_cases
+  mu_hat <- mean(y)
+  mu_grid <- seq(max(0.05, mu_hat * 0.35), mu_hat * 1.8, length.out = 240)
+  prof <- t(vapply(mu_grid, profile_nb_mu, numeric(2), y = y))
+  data.frame(
+    city = data_city$city[1],
+    city_name = data_city$city_name[1],
+    mu = mu_grid,
+    loglik = prof[, "loglik"],
+    theta_hat_at_mu = prof[, "theta_hat_at_mu"]
+  ) |>
+    mutate(
+      relative_likelihood = exp(loglik - max(loglik)),
+      mu_mle = mu[which.max(loglik)]
+    )
+}
+
+nb_profile_curve <- dengue |>
+  group_split(city) |>
+  lapply(make_nb_profile_curve) |>
+  bind_rows()
+```
+
+```{r nb-profile-plot}
+nb_profile_plot <- ggplot(nb_profile_curve, aes(x = mu, y = relative_likelihood)) +
+  geom_line(linewidth = 0.9, color = "#6d597a") +
+  geom_hline(yintercept = relative_cutoff_95, linetype = "dashed", color = "gray40") +
+  geom_vline(aes(xintercept = mu_mle), linetype = "dotted", color = "#b23a48") +
+  facet_wrap(~ city_name, scales = "free_x") +
+  labs(
+    x = expression(mu),
+    y = "Profile relative likelihood",
+    title = "Negative Binomial profile likelihood for mean weekly cases"
+  )
+
+nb_profile_plot
+
+ggsave(
+  filename = "figures/nb_profile_likelihood_by_city.png",
+  plot = nb_profile_plot,
+  width = 8,
+  height = 4.5,
+  dpi = 300
+)
+```
+
+The profile likelihood has a direct interpretation: it shows support for different values of the mean weekly case count after allowing the dispersion parameter to take its best value at each fixed mean.
+
+# Poisson and Negative Binomial Curves Together
+
+The Poisson and Negative Binomial models estimate nearly the same mean for each city, but they imply very different uncertainty because the Negative Binomial model allows extra-Poisson variation.
+
+```{r curve-comparison}
+nb_profile_for_comparison <- nb_profile_curve |>
+  transmute(
+    city,
+    city_name,
+    mean_parameter = mu,
+    relative_likelihood,
+    model = "Negative Binomial profile"
+  )
+
+poisson_for_comparison <- poisson_curve |>
+  transmute(
+    city,
+    city_name,
+    mean_parameter = lambda,
+    relative_likelihood,
+    model = "Poisson"
+  )
+
+curve_comparison <- bind_rows(poisson_for_comparison, nb_profile_for_comparison)
+
+comparison_plot <- ggplot(
+  curve_comparison,
+  aes(x = mean_parameter, y = relative_likelihood, color = model)
+) +
+  geom_line(linewidth = 0.85) +
+  geom_hline(yintercept = relative_cutoff_95, linetype = "dashed", color = "gray40") +
+  facet_wrap(~ city_name, scales = "free_x") +
+  scale_color_manual(values = c("Negative Binomial profile" = "#6d597a", "Poisson" = "#2f6f9f")) +
+  labs(
+    x = "Mean weekly cases",
+    y = "Relative likelihood",
+    color = NULL,
+    title = "Poisson likelihood versus Negative Binomial profile likelihood"
+  )
+
+comparison_plot
+
+ggsave(
+  filename = "figures/poisson_vs_nb_likelihood_by_city.png",
+  plot = comparison_plot,
+  width = 8,
+  height = 4.5,
+  dpi = 300
+)
+```
+
+This comparison is important for the final paper. The Poisson likelihood is narrow because it assumes that all variation is governed by the mean. The Negative Binomial profile likelihood is wider because it recognizes overdispersion. This is a better representation of uncertainty for the observed dengue counts.
+
+# Main Takeaways for the Final Paper
+
+The analysis supports the following points:
+
+- The Poisson model gives a clean first example of likelihood inference for count data.
+- Under the iid Poisson model, the total case count is sufficient for the city-specific mean.
+- The normalized Poisson likelihood curve illustrates relative support for \(\lambda\).
+- The 15% likelihood cutoff gives an approximate 95% likelihood-ratio interval in regular one-parameter settings.
+- The real dengue data are strongly overdispersed, so the Poisson model is too narrow.
+- The Negative Binomial model is a more appropriate likelihood model for these counts.
+- Profile likelihood lets us focus on the mean while accounting for uncertainty in the nuisance dispersion parameter.
+- AIC gives a likelihood-based way to compare Poisson and Negative Binomial models while accounting for model dimension.
+
+These results can be inserted into `final_paper.qmd` after the writing is expanded.

@@ -1,0 +1,331 @@
+---
+title: "Likelihood-Based Inference: Sufficiency, Profile Likelihood, and Dengue Case Counts"
+author: "Guowen Xing"
+format:
+  pdf:
+    toc: true
+    number-sections: true
+    geometry:
+      - margin=1in
+    documentclass: article
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(knitr)
+
+dengue_summary <- read.csv("tables/dengue_summary.csv")
+model_comparison <- read.csv("tables/model_comparison.csv")
+
+dengue_summary_display <- data.frame(
+  City = dengue_summary$city_name,
+  Weeks = dengue_summary$n_weeks,
+  Total = dengue_summary$total_reported_cases,
+  Mean = round(dengue_summary$mean_cases, 2),
+  Variance = round(dengue_summary$variance_cases, 2),
+  `Var/Mean` = round(dengue_summary$variance_to_mean, 2),
+  Max = dengue_summary$max_cases,
+  check.names = FALSE
+)
+
+model_comparison_display <- data.frame(
+  City = model_comparison$city_name,
+  `Poisson AIC` = round(model_comparison$poisson_aic, 2),
+  `NB AIC` = round(model_comparison$nb_aic, 2),
+  `Delta AIC` = round(model_comparison$delta_aic, 2),
+  `NB theta` = round(model_comparison$nb_theta, 3),
+  check.names = FALSE
+)
+```
+
+# Introduction
+
+Likelihood-based inference is a central idea in parametric statistics because it connects several tasks that first seemed separate to me: estimating unknown parameters, measuring uncertainty, reducing data through sufficient statistics, handling nuisance parameters, and comparing models. My main reference for this project is Pawitan's *In All Likelihood*, especially Chapters 2 and 3.
+
+The empirical example in this paper uses the DengAI dengue fever data set. The data contain weekly dengue case counts for two cities: San Juan, Puerto Rico, and Iquitos, Peru. Since weekly case counts are nonnegative integers, a Poisson model is a natural first likelihood model. However, the data are highly overdispersed, so the paper also uses a Negative Binomial likelihood.
+
+The goal is not to build the best dengue forecasting model. Instead, the goal is to use a real count data set to understand how likelihood functions can support estimation, uncertainty assessment, sufficiency, profile likelihood, and model comparison.
+
+## Paper Selection and Rationale
+
+I chose Pawitan's *In All Likelihood: Statistical Modelling and Inference Using Likelihood* because likelihood appears throughout statistical inference, but before this project I understood it mostly as a computational recipe for finding an MLE. I wanted to understand likelihood more conceptually: what information it contains, why likelihood ratios are meaningful, how sufficiency is connected to likelihood, and how nuisance parameters can be handled.
+
+I chose the DengAI data set as the applied example because weekly dengue cases are count data. This makes the Poisson likelihood a natural starting point, while the real data are complicated enough to show why a simple model can fail.
+
+## Reference Text Overview
+
+Pawitan's text is a graduate-level treatment of likelihood-based statistical modelling and inference. I focus mainly on Chapters 2 and 3. Chapter 2 introduces the basic elements of likelihood inference: the likelihood function, normalized likelihood, likelihood ratios, maximum likelihood, curvature, and likelihood-based intervals. Chapter 3 develops additional properties: sufficiency, minimal sufficiency, multiparameter likelihood, profile likelihood, and AIC-style comparison.
+
+The intended audience is students and researchers who already know basic probability and statistical inference but want a more likelihood-centered view of modelling. The topic matters because likelihood is a common language behind many statistical procedures. It connects estimation, uncertainty, data reduction, and model comparison without immediately requiring a Bayesian prior or a repeated-sampling confidence procedure. At the same time, Pawitan is careful that likelihood does not solve every problem automatically. Calibration, nuisance parameters, and model assumptions still matter.
+
+## Reading Strategy
+
+My reading strategy was selective. I first read the table of contents and the introductions to Chapters 2 and 3 to identify ideas that could support a short final paper. Then I read the sections on likelihood ratios, MLE, likelihood-based intervals, sufficiency, profile likelihood, and AIC-based calibration more carefully. I deliberately set aside later chapters on large-sample theory and more advanced nuisance-parameter methods because they would make the project too broad. Finally, I used the DengAI documentation to choose a simple real data example where count likelihoods would be natural.
+
+# Methods
+
+This section summarizes the likelihood methods used in the data analysis. The methods follow the order of Pawitan's Chapters 2 and 3: first one-parameter likelihood inference, then sufficiency, then multiparameter likelihood and profile likelihood.
+
+## Likelihood as Relative Support
+
+Probability and likelihood use the same mathematical model in opposite directions. In a probability calculation, the parameter is fixed and the data are random. In a likelihood calculation, the data have already been observed, and the parameter is treated as the varying quantity.
+
+For example, suppose
+
+$$
+Y \sim \text{Poisson}(\lambda).
+$$
+
+The probability mass function is
+
+$$
+P(Y=y \mid \lambda)
+  = \frac{e^{-\lambda}\lambda^y}{y!}.
+$$
+
+After observing \(y\), the likelihood function is
+
+$$
+L(\lambda; y)
+  = \frac{e^{-\lambda}\lambda^y}{y!},
+$$
+
+viewed as a function of \(\lambda\). This function is not a probability distribution over \(\lambda\). It does not need to integrate or sum to one. Instead, it compares how well different parameter values support the observed data.
+
+For this reason, likelihood is most meaningful in relative form. A normalized likelihood curve sets the maximum likelihood equal to 1 and shows how much support remains for other parameter values. A likelihood ratio compares two parameter values directly:
+
+$$
+\frac{L(\lambda_1)}{L(\lambda_2)}.
+$$
+
+## Maximum Likelihood and Likelihood-Ratio Intervals
+
+For independent Poisson observations
+
+$$
+Y_1,\ldots,Y_n \overset{iid}{\sim} \text{Poisson}(\lambda),
+$$
+
+the likelihood is
+
+$$
+L(\lambda; y_1,\ldots,y_n)
+  = \prod_{i=1}^n \frac{e^{-\lambda}\lambda^{y_i}}{y_i!}.
+$$
+
+Ignoring terms that do not depend on \(\lambda\),
+
+$$
+L(\lambda)
+  \propto e^{-n\lambda}\lambda^{\sum_i y_i}.
+$$
+
+The log-likelihood is
+
+$$
+\ell(\lambda)
+  = -n\lambda + \left(\sum_{i=1}^n y_i\right)\log(\lambda) + C.
+$$
+
+Differentiating and setting the score equal to zero gives
+
+$$
+\hat{\lambda} = \bar{Y}.
+$$
+
+The MLE gives a useful point estimate, but the likelihood curve itself contains more information. A sharply peaked likelihood indicates more precision, while a flatter likelihood indicates more uncertainty. For a regular one-parameter model, a likelihood-ratio interval can be formed from
+
+$$
+2\{\ell(\hat{\lambda}) - \ell(\lambda)\}
+  \le \chi^2_{1,0.95}.
+$$
+
+Equivalently, the normalized likelihood must stay above about 15%. This is the likelihood-interval idea I use in the Poisson dengue analysis.
+
+## Sufficiency and Minimal Sufficiency
+
+The Poisson model also gives a simple example of sufficiency. Under the iid Poisson model,
+
+$$
+L(\lambda; y_1,\ldots,y_n)
+  \propto e^{-n\lambda}\lambda^{\sum_i y_i}.
+$$
+
+The data enter the likelihood only through
+
+$$
+T(Y) = \sum_{i=1}^n Y_i.
+$$
+
+Therefore, \(T(Y)\) is sufficient for \(\lambda\). In the iid Poisson model, it is also minimal sufficient. Once the total count is known, no other feature of the sample changes the likelihood for \(\lambda\).
+
+This is one of the most important conceptual lessons from Pawitan Chapter 3. Sufficiency is not a property of the data alone. It is a property of the data together with a model. If the model changes, the sufficient statistic may also change.
+
+## Profile Likelihood and Model Comparison
+
+The Negative Binomial model has two parameters. In R's parameterization,
+
+$$
+Y_t \sim \text{Negative Binomial}(\mu, \theta),
+$$
+
+with
+
+$$
+E(Y_t)=\mu,
+\qquad
+\text{Var}(Y_t)=\mu+\frac{\mu^2}{\theta}.
+$$
+
+Here \(\mu\) is the mean weekly case count and \(\theta\) is a dispersion parameter. Larger \(\theta\) makes the Negative Binomial model closer to the Poisson model. Smaller \(\theta\) allows stronger overdispersion.
+
+In this paper, \(\mu\) is the parameter of interest and \(\theta\) is a nuisance parameter. Following Pawitan Chapter 3, the profile likelihood for \(\mu\) is
+
+$$
+L_p(\mu)
+  = \max_{\theta} L(\mu,\theta).
+$$
+
+For each fixed value of \(\mu\), I choose the value of \(\theta\) that maximizes the likelihood. This produces a one-dimensional likelihood curve for \(\mu\), while still accounting for the unknown dispersion.
+
+I also compare Poisson and Negative Binomial models using maximized log-likelihood and AIC:
+
+$$
+\text{AIC} = -2\ell(\hat{\theta}) + 2p,
+$$
+
+where \(p\) is the number of estimated parameters. The Negative Binomial model has one more parameter than the Poisson model, so it must improve the maximized likelihood enough to justify this extra flexibility.
+
+# Data
+
+## DengAI Data Source
+
+The data come from the DrivenData competition *DengAI: Predicting Disease Spread*. The training data contain one row for each city-week. For this paper I use the variables `city`, `year`, `weekofyear`, `week_start_date`, and `total_cases`. I analyze San Juan and Iquitos separately.
+
+```{r dengue-summary-table}
+kable(
+  dengue_summary_display,
+  digits = 2,
+  caption = "Summary of weekly dengue case counts by city."
+)
+```
+
+## Why These Data Fit the Method
+
+The response variable `total_cases` is a nonnegative integer count. That makes the Poisson likelihood a natural first model:
+
+$$
+Y_t \sim \text{Poisson}(\lambda_{\text{city}}),
+$$
+
+where \(\lambda_{\text{city}}\) is the average weekly case count in a city. Under this model, the MLE is the sample mean. The DengAI data also make the limitations of the Poisson model visible, because the weekly counts are highly overdispersed.
+
+# Results
+
+## Poisson Likelihood Results
+
+Under the Poisson model, the MLEs are about 34.18 weekly cases for San Juan and 7.57 weekly cases for Iquitos. The normalized Poisson likelihood curves are shown below. Each curve has maximum 1 at the MLE. The dashed horizontal line is the approximate 15% cutoff corresponding to a 95% likelihood-ratio interval in a regular one-parameter setting.
+
+```{r poisson-likelihood-figure, fig.cap="Normalized Poisson likelihood curves by city."}
+include_graphics("figures/poisson_likelihood_by_city.png")
+```
+
+This analysis gives a concrete example of likelihood-based estimation. It also connects directly to sufficiency. Under the simple Poisson model, the total reported case count in a city is sufficient for the city-specific mean weekly incidence rate.
+
+## Overdispersion
+
+The Poisson model has a strong variance assumption:
+
+$$
+\text{Var}(Y) = E(Y).
+$$
+
+The dengue data violate this assumption strongly. San Juan has mean weekly cases about 34.18 but variance about 2640.05, giving a variance-to-mean ratio of about 77.24. Iquitos has mean weekly cases about 7.57 but variance about 115.90, giving a variance-to-mean ratio of about 15.32.
+
+```{r overdispersion-figure, fig.cap="Variance-to-mean ratios for weekly dengue counts."}
+include_graphics("figures/overdispersion_summary.png")
+```
+
+This does not make the Poisson likelihood useless. It is still a clear model for explaining MLE, normalized likelihood, likelihood-ratio intervals, and sufficiency. However, it is too narrow as a final model for the real data. The actual weekly counts vary much more than the Poisson model allows.
+
+## Negative Binomial Profile Likelihood
+
+To model overdispersion, I use a Negative Binomial likelihood. The profile likelihood curves are wider than the Poisson likelihood curves. This is expected: the Negative Binomial model recognizes extra-Poisson variation, so it should express more uncertainty about the mean than the simple Poisson model.
+
+```{r nb-profile-figure, fig.cap="Negative Binomial profile likelihood curves for the mean weekly case count."}
+include_graphics("figures/nb_profile_likelihood_by_city.png")
+```
+
+```{r likelihood-comparison-figure, fig.cap="Poisson likelihood versus Negative Binomial profile likelihood."}
+include_graphics("figures/poisson_vs_nb_likelihood_by_city.png")
+```
+
+The two models estimate nearly the same city-specific means, but they imply different uncertainty. The Poisson likelihood is too concentrated because it forces the variance to equal the mean. The Negative Binomial profile likelihood gives a more realistic likelihood curve for these overdispersed counts.
+
+## Model Comparison Results
+
+```{r model-comparison-table}
+kable(
+  model_comparison_display,
+  digits = 3,
+  caption = "Poisson and Negative Binomial model comparison by city."
+)
+```
+
+For both cities, the Negative Binomial model has a much lower AIC. For Iquitos, the AIC drops from about 6891.24 under the Poisson model to about 3184.32 under the Negative Binomial model. For San Juan, the AIC drops from about 43955.31 to about 8513.50.
+
+This is very strong evidence that the dispersion parameter is not just a minor technical addition. It captures a major feature of the dengue counts. The purpose of this comparison is not to claim that the Negative Binomial model is the final forecasting model. Rather, it shows how likelihood can compare statistical models while accounting for model dimension.
+
+# Discussion
+
+## What the Data Analysis Shows
+
+The dengue analysis shows why a simple likelihood model can be both useful and inadequate. The Poisson likelihood is useful because it makes the central ideas clear: MLE, normalized likelihood, likelihood-ratio intervals, and sufficiency. Under this model, the total case count is sufficient for \(\lambda\).
+
+But the same data also show the danger of trusting the first model too much. The variance-to-mean ratios are far above 1, so the Poisson model underestimates variability. Once the model changes to a Negative Binomial model, the total count alone no longer captures all relevant information about the parameters.
+
+## What I Taught Myself
+
+The concept I most clearly taught myself was profile likelihood. Before this project, I understood an MLE as a single best-fitting parameter value, but I did not have a clear way to think about a model with both a parameter of interest and a nuisance parameter. The Negative Binomial model made this issue concrete. The mean \(\mu\) is the parameter I want to interpret, but the dispersion parameter \(\theta\) is needed because the dengue data are overdispersed.
+
+Profile likelihood solves this by fixing \(\mu\), maximizing over \(\theta\), and then repeating this over many possible values of \(\mu\). The result is a one-dimensional likelihood curve that still respects the two-parameter model. This prevents a misleading comparison: ignoring the dispersion parameter would make the likelihood for the mean too narrow, but reporting only the two-parameter MLE would lose the likelihood-curve interpretation.
+
+## What I Understood and What Remains Unclear
+
+The main idea I now understand is that likelihood measures relative support for parameter values after observing data. It is not a posterior probability distribution over parameters. This distinction helps explain why normalized likelihood curves and likelihood ratios are so important.
+
+I also understand how MLE, uncertainty, sufficiency, profile likelihood, and AIC are connected. The MLE is the parameter value with maximum support. The curvature and shape of the likelihood describe uncertainty. A sufficient statistic preserves all model-based information about the parameter. Profile likelihood handles nuisance parameters by maximizing over them. AIC compares models by balancing fit and parameter dimension.
+
+Several points remain unclear or need more study:
+
+- the exact mathematical meaning of "all information" in the definition of sufficiency;
+- why the likelihood function itself can be viewed as a minimal sufficient statistic in a general experiment;
+- how reliable profile likelihood is in small samples or irregular models;
+- how AIC should be interpreted when probability-based calibration is difficult;
+- how time dependence affects likelihood analysis for weekly disease counts;
+- how sufficiency would change if climate predictors, seasonality, or city-specific regression terms were added.
+
+## A Question Raised by the Reading
+
+One question the reading raises for me is how much trust I should put in profile likelihood when the model is only an approximation. Pawitan explains that profile likelihood can be treated like a regular likelihood, but the dengue data are time-indexed and probably not independent. Dengue cases have seasonality, outbreaks, and serial dependence. My question is: when the likelihood model is useful but simplified, how should I distinguish between uncertainty about a parameter and misspecification of the model itself?
+
+# Conclusion
+
+This project helped me move from seeing likelihood as only an optimization tool to seeing it as a framework for statistical reasoning. In the Poisson model, likelihood gives a point estimate, an uncertainty curve, and a sufficient statistic. In the Negative Binomial model, likelihood also shows how to handle overdispersion and nuisance parameters.
+
+The DengAI data made the conceptual lesson sharper. The Poisson model is mathematically clean but empirically too narrow. The Negative Binomial model fits the count variation better, and profile likelihood gives a practical way to focus on the mean while accounting for dispersion.
+
+For further study, I would read Pawitan's later chapters on frequentist properties of likelihood inference, large-sample likelihood theory, and nuisance parameters. For the dengue data, a natural extension would be a Poisson regression or Negative Binomial regression with seasonality and climate predictors. That would move the project closer to forecasting, but it would also make the likelihood structure more complex.
+
+# AI Assistance Disclosure
+
+I used AI assistance (ChatGPT in Codex) to help revise the paper, write and debug R code, and polish wording. All statistical reasoning, code review, and final writing decisions are edited by myself.
+
+# References
+
+Pawitan, Yudi. *In All Likelihood: Statistical Modelling and Inference Using Likelihood*. Oxford University Press.
+
+DrivenData. *DengAI: Predicting Disease Spread*. Competition documentation and data set. <https://www.drivendata.org/competitions/44/dengai-predicting-disease-spread/>.
