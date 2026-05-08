@@ -1,6 +1,6 @@
 # MA677 Final Project
 
-This project studies likelihood-based inference using Pawitan's *In All Likelihood* and the DengAI weekly dengue case data. The paper focuses on Poisson likelihood, sufficiency, overdispersion, Negative Binomial likelihood, profile likelihood, and AIC-based model comparison.
+This project studies likelihood-based inference using Pawitan's *In All Likelihood* and the DengAI weekly dengue case data.
 
 ## Files
 
